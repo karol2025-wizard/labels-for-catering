@@ -189,15 +189,41 @@ def _sticker_for_item(name: str, as_plate: bool = False) -> str | None:
     return None
 
 
+_FATTOUCH_EXTRAS = (
+    ("halloumi", "Halloumi"),
+    ("saumon", "Saumon"),
+    ("salmon", "Saumon"),
+    ("falafel", "Falafel"),
+    ("poulet", "Poulet"),
+    ("chicken", "Poulet"),
+    ("agneau", "Agneau"),
+    ("lamb", "Agneau"),
+    ("chou-fleur", "Chou-Fleur"),
+    ("chou fleur", "Chou-Fleur"),
+    ("cauliflower", "Chou-Fleur"),
+)
+
+
+def _fattouch_extra(name: str) -> str:
+    folded = name.lower()
+    for needle, label in _FATTOUCH_EXTRAS:
+        if needle in folded:
+            return label
+    if "+" not in name:
+        return ""
+    extra = name.split("+", 1)[1]
+    extra = re.sub(r"\s*/\s*.*$", "", extra)
+    extra = re.sub(r"\(.*?\)", "", extra).strip(" -")
+    if not extra:
+        return ""
+    return extra[:1].upper() + extra[1:]
+
+
 def _choice_stickers(name: str, as_plate: bool = False) -> list[str]:
     folded = name.lower()
     if "fattouch" in folded and not _skip_order_item(name, as_plate):
         kind = "Fattouch Zesté" if "zest" in folded else "Fattouch Classique"
-        extra = ""
-        if "halloumi" in folded:
-            extra = "Halloumi"
-        elif "saumon" in folded or "salmon" in folded:
-            extra = "Saumon"
+        extra = _fattouch_extra(name)
         return [f"{kind} — {extra}"] if extra else [kind]
     mapped = _sticker_for_item(name, as_plate)
     return [mapped] if mapped else []
