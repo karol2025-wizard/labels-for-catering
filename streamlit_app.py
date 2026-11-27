@@ -85,7 +85,7 @@ RICE_KITS = {
     "Kit Shish Taouk",
 }
 
-SKIP_ORDER_ITEMS = ("yalanji", "trempette", "biscuit", "cookie")
+SKIP_ORDER_ITEMS = ("yalanji", "trempette", "biscuit", "cookie", "tarator", "garlic sauce", "sauce ail")
 DIP_WORDS = ("mouhammara", "muhammara", "mutabbal", "labneh", "pain saj")
 
 
@@ -276,8 +276,11 @@ def order_stickers(data: bytes) -> tuple[str, list[tuple[str, int]], list[str]]:
     left_out: list[str] = []
     while index < len(lines):
         line = lines[index]
-        if "MANAGER" in line or line.startswith("Sous-total"):
+        if line.startswith("Sous-total"):
             break
+        if "MANAGER" in line:
+            index += 1
+            continue
         qty_match = re.fullmatch(r"(\d+)x", line)
         if not qty_match:
             index += 1
