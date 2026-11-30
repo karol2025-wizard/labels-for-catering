@@ -650,7 +650,9 @@ def imprimer_button(page: str) -> None:
         f"""
         <button id="print" type="button">Imprimer</button>
         <script>
-          const page = atob("{encoded}");
+          const binary = atob("{encoded}");
+          const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+          const page = new TextDecoder("utf-8").decode(bytes);
           const parentDoc = window.parent.document;
           let frame = parentDoc.getElementById("label-print-frame");
           if (frame) frame.remove();
