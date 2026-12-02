@@ -29,6 +29,7 @@ ALLERGIES = [
     "Gluten et noix",
     "Végan",
     "Contient des noix",
+    "Contient du gluten",
 ]
 
 ITEMS = {
