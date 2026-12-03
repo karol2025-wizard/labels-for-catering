@@ -278,6 +278,7 @@ class OrderLabels(NamedTuple):
 
 
 _ALLERGY_RE = re.compile(r"allerg|intol[eé]ran|anaphyla", re.I)
+ATTENTION_COPIES = 2
 
 
 def _is_page_chrome(line: str) -> bool:
@@ -1258,17 +1259,22 @@ elif st.session_state.screen == "order":
                     unsafe_allow_html=True,
                 )
         if parsed.queue or parsed.allergy:
-            if parsed.queue:
-                rows = []
-                for name, count in parsed.queue:
-                    note = " queue-note" if name in NOTES else ""
-                    rows.append(
-                        f'<div class="queue-row{note}"><span>{count}</span>{html.escape(name)}</div>'
-                    )
-                st.markdown("".join(rows), unsafe_allow_html=True)
+            rows = []
+            if parsed.allergy:
+                rows.append(
+                    f'<div class="queue-row"><span>{ATTENTION_COPIES}</span>Attention</div>'
+                )
+            for name, count in parsed.queue:
+                note = " queue-note" if name in NOTES else ""
+                rows.append(
+                    f'<div class="queue-row{note}"><span>{count}</span>{html.escape(name)}</div>'
+                )
+            st.markdown("".join(rows), unsafe_allow_html=True)
             copies: list[tuple[str, str, str]] = []
             if parsed.allergy:
-                copies.append(("attention", parsed.allergy, tag))
+                copies.extend(
+                    ("attention", parsed.allergy, tag) for _ in range(ATTENTION_COPIES)
+                )
             copies.extend(
                 ("dish", name, tag) for name, count in parsed.queue for _ in range(count)
             )
