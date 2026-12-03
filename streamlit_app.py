@@ -362,12 +362,11 @@ def _allergy_from(lines: list[str]) -> tuple[str, list[str]]:
     return (joined if len(joined) <= 42 else "Allergie"), blocks
 
 
-def _order_tag(order_id: str, client: str) -> str:
-    parts = order_id.split("-")
-    code = parts[-1] if len(parts) >= 3 and " " not in parts[-1] else ""
-    if client and code:
-        return f"{client} · {code}"
-    return client or code
+def _short_client(client: str) -> str:
+    parts = client.split()
+    if len(parts) < 2:
+        return client
+    return f"{' '.join(parts[:-1])} {parts[-1][:1].upper()}"
 
 
 def order_stickers(data: bytes) -> OrderLabels:
@@ -1240,7 +1239,7 @@ elif st.session_state.screen == "order":
     uploaded = st.file_uploader("PDF de la commande", type=["pdf"])
     if uploaded is not None:
         parsed = order_stickers(uploaded.getvalue())
-        tag = _order_tag(parsed.order_id, parsed.client)
+        tag = _short_client(parsed.client)
         if parsed.order_id:
             st.markdown(
                 f'<p class="brand-kicker">{html.escape(parsed.order_id)}</p>',
