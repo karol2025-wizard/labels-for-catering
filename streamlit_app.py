@@ -4,6 +4,7 @@ import os
 import re
 import zlib
 from io import BytesIO
+from typing import NamedTuple
 
 import streamlit as st
 import streamlit.components.v1 as components
@@ -102,7 +103,7 @@ def _pdf_lines(data: bytes) -> list[str]:
             parts = re.findall(r"<([0-9A-Fa-f]+)>", block)
             if not parts:
                 continue
-            line = bytes.fromhex("".join(parts)).decode("latin1").strip()
+            line = bytes.fromhex("".join(parts)).decode("cp1252").strip()
             if line:
                 lines.append(line)
     return lines
@@ -267,13 +268,117 @@ def _sticker_for_component(parent: str | None, name: str) -> str | None:
     return None
 
 
-def order_stickers(data: bytes) -> tuple[str, list[tuple[str, int]], list[str]]:
+class OrderLabels(NamedTuple):
+    order_id: str
+    queue: list[tuple[str, int]]
+    left_out: list[str]
+    client: str
+    allergy: str
+    allergy_notes: list[str]
+
+
+_ALLERGY_RE = re.compile(r"allerg|intol[eé]ran|anaphyla", re.I)
+
+
+def _is_page_chrome(line: str) -> bool:
+    if line.startswith("FOL-") or re.fullmatch(r"\d+/\d+", line):
+        return True
+    folded = line.lower()
+    if folded in {"gérant", "gerant", "livraison", "articles", "client", "sous-total", "total"}:
+        return True
+    return folded.startswith("commande complète") or folded.startswith("commande complete")
+
+
+def _client_name(lines: list[str]) -> str:
+    try:
+        index = lines.index("CLIENT") + 1
+    except ValueError:
+        return ""
+    if index >= len(lines):
+        return ""
+    name = lines[index].strip()
+    if not name or _is_page_chrome(name) or "@" in name:
+        return ""
+    return name
+
+
+def _instruction_lines(lines: list[str]) -> list[str]:
+    start = None
+    for index, line in enumerate(lines):
+        folded = line.lower().replace("é", "e").replace("è", "e")
+        if folded.startswith("instructions speciales"):
+            start = index + 1
+            break
+    if start is None:
+        return []
+    collected: list[str] = []
+    for line in lines[start:]:
+        if line in {"ARTICLES", "CLIENT", "NOTES DE LIVRAISON"} or line.startswith("Sous-total"):
+            break
+        if _is_page_chrome(line):
+            continue
+        cleaned = line.strip()
+        if cleaned:
+            collected.append(cleaned)
+    return collected
+
+
+def _instruction_blocks(lines: list[str]) -> list[str]:
+    blocks: list[str] = []
+    for line in lines:
+        if blocks and line[:1].islower():
+            blocks[-1] = f"{blocks[-1]} {line}"
+        else:
+            blocks.append(line)
+    return blocks
+
+
+def _short_allergy_clause(block: str) -> str:
+    cleaned = block.strip(" .;")
+    if len(cleaned) <= 42:
+        return cleaned
+    match = _ALLERGY_RE.search(cleaned)
+    if not match:
+        return "Allergie"
+    tail = cleaned[match.start() :]
+    tail = re.split(r"[,:]|\.(?:\s|$)", tail, maxsplit=1)[0].strip(" .;:")
+    if len(tail) > 42:
+        tail = tail[:42].rsplit(" ", 1)[0]
+    return tail or "Allergie"
+
+
+def _allergy_from(lines: list[str]) -> tuple[str, list[str]]:
+    blocks = [block for block in _instruction_blocks(lines) if _ALLERGY_RE.search(block)]
+    if not blocks:
+        return "", []
+    phrases: list[str] = []
+    for block in blocks:
+        phrase = _short_allergy_clause(block)
+        if phrase not in phrases:
+            phrases.append(phrase)
+    if len(phrases) == 1:
+        return phrases[0], blocks
+    joined = " · ".join(phrases)
+    return (joined if len(joined) <= 42 else "Allergie"), blocks
+
+
+def _order_tag(order_id: str, client: str) -> str:
+    parts = order_id.split("-")
+    code = parts[-1] if len(parts) >= 3 and " " not in parts[-1] else ""
+    if client and code:
+        return f"{client} · {code}"
+    return client or code
+
+
+def order_stickers(data: bytes) -> OrderLabels:
     lines = _pdf_lines(data)
     order_id = next((line for line in lines if line.startswith("FOL-") and "MANAGER" not in line), "")
     try:
         index = lines.index("ARTICLES") + 1
     except ValueError:
-        return order_id, [], []
+        client = _client_name(lines)
+        allergy, notes = _allergy_from(_instruction_lines(lines))
+        return OrderLabels(order_id, [], [], client, allergy, notes)
     queue: list[tuple[str, int]] = []
     left_out: list[str] = []
     while index < len(lines):
@@ -354,7 +459,9 @@ def order_stickers(data: bytes) -> tuple[str, list[tuple[str, int]], list[str]]:
             merged[-1] = (name, merged[-1][1] + count)
         else:
             merged.append((name, count))
-    return order_id, merged, left_out
+    client = _client_name(lines)
+    allergy, notes = _allergy_from(_instruction_lines(lines))
+    return OrderLabels(order_id, merged, left_out, client, allergy, notes)
 
 
 TEAL = "#6EAFC0"
@@ -460,7 +567,27 @@ def build_label_pdf(name: str, kicker: str, inverted: bool = False) -> bytes:
     return buffer.getvalue()
 
 
-def label_markup(name: str, kicker: str, inverted: bool) -> str:
+def warning_triangle(color: str, size: str = "0.64in") -> str:
+    return (
+        f'<svg class="warn" width="{size}" height="{size}" viewBox="0 0 100 100" '
+        f'aria-hidden="true">'
+        f'<polygon points="50,7 95,90 5,90" fill="none" stroke="{color}" '
+        f'stroke-width="7" stroke-linejoin="round"/>'
+        f'<rect x="46" y="34" width="8" height="28" fill="{color}"/>'
+        f'<circle cx="50" cy="74" r="5.2" fill="{color}"/>'
+        f"</svg>"
+    )
+
+
+def _ink_plate() -> str:
+    return (
+        '<svg class="ink-plate" xmlns="http://www.w3.org/2000/svg" '
+        'width="3in" height="1in" viewBox="0 0 300 100" preserveAspectRatio="none">'
+        '<rect width="300" height="100" fill="#000000"/></svg>'
+    )
+
+
+def label_markup(name: str, kicker: str, inverted: bool, footer: str = "") -> str:
     lines = label_lines(name)
     if len(lines) == 1:
         if len(lines[0]) > 24:
@@ -483,17 +610,51 @@ def label_markup(name: str, kicker: str, inverted: bool) -> str:
         f'<div class="label-kicker">{html.escape(kicker)}</div>' if kicker else ""
     )
     allergy = " label-allergy" if inverted else ""
+    tagged = " label-tagged" if footer else ""
     star = burst("#ffffff" if inverted else "#111111", "0.58in")
+    footer_html = (
+        f'<div class="label-footer">{html.escape(footer)}</div>' if footer else ""
+    )
     return (
-        f'<div class="label{allergy}">{star}'
-        f'<div class="label-copy">{kicker_html}{name_html}</div></div>'
+        f'<div class="label{allergy}{tagged}">{star}'
+        f'<div class="label-copy">{kicker_html}{name_html}</div>{footer_html}</div>'
     )
 
 
-def sticker_html(name: str, kicker: str, inverted: bool = False) -> str:
+def attention_markup(phrase: str, footer: str) -> str:
+    specific = phrase.strip().lower() not in {"", "allergie", "allergy"}
+    if specific:
+        phrase_class = "label-attention-phrase"
+        if len(phrase) > 32:
+            phrase_class += " label-attention-phrase-long"
+        phrase_html = f'<div class="{phrase_class}">{html.escape(phrase)}</div>'
+        title_class = "label-attention-title"
+    else:
+        phrase_html = ""
+        title_class = "label-attention-title label-attention-solo"
+    footer_html = (
+        f'<div class="label-footer">{html.escape(footer)}</div>' if footer else ""
+    )
+    return (
+        f'<div class="label label-allergy label-attention label-tagged">{_ink_plate()}'
+        f'{warning_triangle("#ffffff")}'
+        f'<div class="label-copy"><div class="{title_class}">Attention</div>'
+        f"{phrase_html}</div>{footer_html}</div>"
+    )
+
+
+def sticker_html(name: str, kicker: str, inverted: bool = False, footer: str = "") -> str:
     return (
         '<div class="label-slot"><div class="label-zoom">'
-        f"{label_markup(name, kicker, inverted)}"
+        f"{label_markup(name, kicker, inverted, footer)}"
+        "</div></div>"
+    )
+
+
+def attention_sticker_html(phrase: str, footer: str) -> str:
+    return (
+        '<div class="label-slot"><div class="label-zoom">'
+        f"{attention_markup(phrase, footer)}"
         "</div></div>"
     )
 
@@ -583,11 +744,17 @@ body {{ position: relative; }}
 </html>"""
 
 
-def print_batch(names: list[str]) -> str:
+def print_batch(entries: list[tuple[str, str, str]]) -> str:
     font = base64.b64encode(
         open(os.path.join(FONT_DIR, "Outfit-Bold.ttf"), "rb").read()
     ).decode("ascii")
-    labels = "".join(label_markup(name, "", False) for name in names)
+    labels = []
+    for kind, name, footer in entries:
+        if kind == "attention":
+            labels.append(attention_markup(name, footer))
+        else:
+            labels.append(label_markup(name, "", False, footer))
+    body = "".join(labels)
     return f"""<!DOCTYPE html>
 <html>
 <head>
@@ -625,7 +792,48 @@ html, body {{
   print-color-adjust: exact;
 }}
 .label:last-child {{ break-after: auto; page-break-after: auto; }}
-.label-copy {{ display: flex; flex-direction: column; justify-content: center; }}
+.label-allergy {{ background: #111111; color: #ffffff; }}
+.label-tagged {{ padding-bottom: 0.16in; }}
+.ink-plate {{
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 3in;
+  height: 1in;
+  z-index: 0;
+}}
+.warn, .burst, .label-copy {{ position: relative; z-index: 1; }}
+.label-copy {{ display: flex; flex-direction: column; justify-content: center; min-width: 0; }}
+.label-footer {{
+  position: absolute;
+  right: 0.1in;
+  bottom: 0.045in;
+  z-index: 1;
+  max-width: 2.35in;
+  font-size: 6.5pt;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+}}
+.label-attention-title {{
+  font-size: 14pt;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  line-height: 1;
+}}
+.label-attention-solo {{ font-size: 18pt; }}
+.label-attention-phrase {{
+  font-size: 10pt;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+  margin-top: 2px;
+  white-space: normal;
+}}
+.label-attention-phrase-long {{ font-size: 8.5pt; }}
 .label-name {{ font-size: 16pt; font-weight: 700; letter-spacing: -0.03em; line-height: 1.02; white-space: nowrap; }}
 .label-name-medium {{ font-size: 13.5pt; }}
 .label-name-long {{ font-size: 12pt; }}
@@ -641,7 +849,7 @@ html, body {{
 </style>
 </head>
 <body>
-{labels}
+{body}
 </body>
 </html>"""
 
@@ -815,6 +1023,7 @@ st.markdown(
         transform-origin: top center;
     }
     .label {
+        position: relative;
         width: 3in;
         height: 1in;
         box-sizing: border-box;
@@ -825,12 +1034,55 @@ st.markdown(
         gap: 0.1in;
         padding: 0.08in 0.12in 0.08in 0.1in;
         border: 1px solid #111111;
+        overflow: hidden;
     }
     .label-allergy {
         background: #111111;
         color: #ffffff;
     }
+    .label-tagged { padding-bottom: 0.16in; }
+    .ink-plate {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 3in;
+        height: 1in;
+        z-index: 0;
+    }
+    .warn, .burst { position: relative; z-index: 1; flex: 0 0 auto; }
+    .label-footer {
+        position: absolute;
+        right: 0.1in;
+        bottom: 0.045in;
+        z-index: 1;
+        max-width: 2.35in;
+        font-size: 6.5pt;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+        line-height: 1;
+        white-space: nowrap;
+        overflow: hidden;
+    }
+    .label-attention-title {
+        font-size: 14pt;
+        font-weight: 700;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        line-height: 1;
+    }
+    .label-attention-solo { font-size: 18pt; }
+    .label-attention-phrase {
+        font-size: 10pt;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        line-height: 1.05;
+        margin-top: 2px;
+        white-space: normal;
+    }
+    .label-attention-phrase-long { font-size: 8.5pt; }
     .label-copy {
+        position: relative;
+        z-index: 1;
         min-width: 0;
         display: flex;
         flex-direction: column;
@@ -980,30 +1232,52 @@ elif st.session_state.screen == "sticker":
     if len(names) == 1:
         imprimer_button(print_page(names[0], kicker, inverted))
     else:
-        imprimer_button(print_batch(names))
+        imprimer_button(print_batch([("dish", name, "") for name in names]))
 elif st.session_state.screen == "order":
     if st.button("Retour", key="back"):
         st.session_state.screen = "home"
         st.rerun()
     uploaded = st.file_uploader("PDF de la commande", type=["pdf"])
     if uploaded is not None:
-        order_id, queue, left_out = order_stickers(uploaded.getvalue())
-        if order_id:
-            st.markdown(f'<p class="brand-kicker">{html.escape(order_id)}</p>', unsafe_allow_html=True)
-        if queue:
-            rows = []
-            for name, count in queue:
-                note = " queue-note" if name in NOTES else ""
-                rows.append(
-                    f'<div class="queue-row{note}"><span>{count}</span>{html.escape(name)}</div>'
+        parsed = order_stickers(uploaded.getvalue())
+        tag = _order_tag(parsed.order_id, parsed.client)
+        if parsed.order_id:
+            st.markdown(
+                f'<p class="brand-kicker">{html.escape(parsed.order_id)}</p>',
+                unsafe_allow_html=True,
+            )
+        if tag:
+            st.markdown(
+                f'<p class="queue-aside">Sur chaque étiquette : {html.escape(tag)}</p>',
+                unsafe_allow_html=True,
+            )
+        if parsed.allergy:
+            st.markdown(attention_sticker_html(parsed.allergy, tag), unsafe_allow_html=True)
+            for note in parsed.allergy_notes:
+                st.markdown(
+                    f'<p class="queue-aside">{html.escape(note)}</p>',
+                    unsafe_allow_html=True,
                 )
-            st.markdown("".join(rows), unsafe_allow_html=True)
-            copies = [name for name, count in queue for _ in range(count)]
+        if parsed.queue or parsed.allergy:
+            if parsed.queue:
+                rows = []
+                for name, count in parsed.queue:
+                    note = " queue-note" if name in NOTES else ""
+                    rows.append(
+                        f'<div class="queue-row{note}"><span>{count}</span>{html.escape(name)}</div>'
+                    )
+                st.markdown("".join(rows), unsafe_allow_html=True)
+            copies: list[tuple[str, str, str]] = []
+            if parsed.allergy:
+                copies.append(("attention", parsed.allergy, tag))
+            copies.extend(
+                ("dish", name, tag) for name, count in parsed.queue for _ in range(count)
+            )
             imprimer_button(print_batch(copies))
         else:
             st.markdown('<p class="queue-aside">Aucune étiquette dans ce PDF.</p>', unsafe_allow_html=True)
-        if left_out:
-            names = ", ".join(html.escape(name) for name in left_out)
+        if parsed.left_out:
+            names = ", ".join(html.escape(name) for name in parsed.left_out)
             st.markdown(f'<p class="queue-aside">Non imprimé : {names}</p>', unsafe_allow_html=True)
 else:
     if st.button("Retour", key="back"):
